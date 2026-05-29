@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# 本地資料庫（含敏感資料）
+*.db
+*.sqlite
+
+# ML 模型（體積大，用 S3 管理）
+/models/
+*.pkl
+*.onnx
+
+# Terraform（含 AWS 金鑰與狀態）
+infrastructure/terraform/.terraform/
+infrastructure/terraform/*.tfstate
+infrastructure/terraform/*.tfstate.backup
+infrastructure/terraform/*.tfvars
+
+# 環境設定（含密碼）
+.env
+.env.*
+secrets.yaml
+
+# Docker
+.docker/
+
+# IDE
+.vscode/
+.idea/
+*.swp

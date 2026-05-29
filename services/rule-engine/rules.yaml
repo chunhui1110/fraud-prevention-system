@@ -1,0 +1,68 @@
+rules:
+  # ─── 身份詐欺規則 ───────────────────────────────────────
+  - name: known_fraudster
+    description: "歷史確認詐騙用戶，直接阻擋"
+    condition: "fraud_flag_count >= 2"
+    decision: block
+    risk_score: 1.0
+    priority: 150
+    enabled: true
+
+  - name: geo_velocity_anomaly
+    description: "地理位移異常：短時間跨越超過3000km且為新國家"
+    condition: "geo_distance_km > 3000 and is_new_country == True"
+    decision: challenge
+    risk_score: 0.82
+    priority: 80
+    enabled: true
+
+  - name: multiple_new_devices
+    description: "7天內出現超過5個不同裝置"
+    condition: "distinct_devices_7d > 5"
+    decision: challenge
+    risk_score: 0.65
+    priority: 70
+    enabled: true
+
+  # ─── 交易詐欺規則 ───────────────────────────────────────
+  - name: high_frequency_transaction
+    description: "1小時內交易超過20次（疑似自動化攻擊）"
+    condition: "tx_count_1h > 20"
+    decision: block
+    risk_score: 0.95
+    priority: 100
+    enabled: true
+
+  - name: structuring_detection
+    description: "連續多筆接近申報門檻的交易（疑似結構化拆分洗錢）"
+    condition: "tx_count_1h > 5 and payload.get('amount', 0) > 90000 and payload.get('amount', 0) < 100000"
+    decision: block
+    risk_score: 0.90
+    priority: 95
+    enabled: true
+
+  - name: amount_spike
+    description: "單筆金額超過30天平均值的10倍"
+    condition: "tx_amount_avg_30d > 0 and payload.get('amount', 0) > tx_amount_avg_30d * 10"
+    decision: challenge
+    risk_score: 0.75
+    priority: 75
+    enabled: true
+
+  # ─── 退款詐欺規則 ───────────────────────────────────────
+  - name: high_refund_rate
+    description: "退款率超過50%且7天退款超過3次"
+    condition: "refund_rate_30d > 0.5 and refund_count_7d > 3"
+    decision: block
+    risk_score: 0.90
+    priority: 85
+    enabled: true
+
+  # ─── 新帳號規則 ─────────────────────────────────────────
+  - name: new_account_large_transaction
+    description: "無歷史紀錄帳號進行大額交易"
+    condition: "fraud_flag_count == 0 and tx_count_24h == 0 and payload.get('amount', 0) > 100000"
+    decision: challenge
+    risk_score: 0.70
+    priority: 60
+    enabled: true

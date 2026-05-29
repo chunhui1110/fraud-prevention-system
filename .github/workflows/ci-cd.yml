@@ -1,0 +1,171 @@
+name: 智慧防詐系統 CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: ap-northeast-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-northeast-1.amazonaws.com
+
+jobs:
+  # ─── 測試階段 ─────────────────────────────────────────
+  test:
+    name: 測試與品質檢查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 設定 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 安裝依賴
+        run: pip install -r services/api/requirements.txt pytest pytest-cov pytest-asyncio
+
+      - name: 單元測試
+        run: pytest tests/unit --cov=services --cov-report=xml --cov-fail-under=80
+
+      - name: 整合測試
+        run: |
+          docker-compose up -d postgres redis
+          sleep 10
+          pytest tests/integration
+        env:
+          DATABASE_URL: postgresql://fraud:fraud_secret@localhost:5432/fraud_db
+
+      - name: 程式碼安全掃描
+        run: |
+          pip install bandit
+          bandit -r services/ -ll   # 只報告中高風險
+
+      - name: Container 漏洞掃描
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: 1
+
+  # ─── 建置階段 ─────────────────────────────────────────
+  build:
+    name: 建置並推送 Docker Image
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tags }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 設定 AWS 認證
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: 登入 ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: 建置並推送所有服務 Image
+        run: |
+          TAG=${{ github.sha }}
+          for SERVICE in api rule-engine ml-inference; do
+            docker build \
+              -f infrastructure/docker/Dockerfile.$SERVICE \
+              -t $ECR_REGISTRY/fraud-$SERVICE:$TAG \
+              -t $ECR_REGISTRY/fraud-$SERVICE:latest \
+              services/$SERVICE
+            docker push $ECR_REGISTRY/fraud-$SERVICE:$TAG
+            docker push $ECR_REGISTRY/fraud-$SERVICE:latest
+          done
+
+  # ─── Staging 部署 ─────────────────────────────────────
+  deploy-staging:
+    name: 部署到 Staging
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 設定 kubectl
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: aws eks update-kubeconfig --name fraud-prevention --region ${{ env.AWS_REGION }}
+
+      - name: Helm 部署到 Staging
+        run: |
+          helm upgrade --install fraud-system ./infrastructure/helm/fraud-system \
+            --namespace staging \
+            --create-namespace \
+            --set image.tag=${{ github.sha }} \
+            --wait --timeout=5m
+
+      - name: Smoke Test
+        run: |
+          STAGING_URL="https://staging.fraud-api.internal"
+          # 健康檢查
+          curl -f $STAGING_URL/health
+          # 測試決策端點
+          curl -f -X POST $STAGING_URL/v1/events/evaluate \
+            -H "Content-Type: application/json" \
+            -d '{"user_id":"test-001","event_type":"transaction","payload":{"amount":100}}'
+
+  # ─── 生產 Canary 部署 ─────────────────────────────────
+  deploy-production:
+    name: 生產環境 Canary 部署
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production   # 需要手動核准
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 設定 AWS 認證
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_PROD_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_PROD_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: aws eks update-kubeconfig --name fraud-prevention --region ${{ env.AWS_REGION }}
+
+      - name: Canary 部署（10% 流量）
+        run: |
+          helm upgrade fraud-system ./infrastructure/helm/fraud-system \
+            --namespace production \
+            --set image.tag=${{ github.sha }} \
+            --set canary.enabled=true \
+            --set canary.weight=10
+
+      - name: 監控 Canary 15 分鐘
+        run: |
+          python scripts/monitor_canary.py \
+            --duration=900 \
+            --max-error-rate=0.01 \
+            --max-p99-latency=100
+
+      - name: 全量部署
+        run: |
+          helm upgrade fraud-system ./infrastructure/helm/fraud-system \
+            --namespace production \
+            --set image.tag=${{ github.sha }} \
+            --set canary.enabled=false
+
+      - name: 部署通知
+        if: always()
+        run: |
+          echo "部署結果: ${{ job.status }}"
+          # 可以在這裡加入 Slack / Teams 通知

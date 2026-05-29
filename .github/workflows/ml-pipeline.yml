@@ -1,0 +1,52 @@
+name: ML 模型訓練 Pipeline
+
+on:
+  schedule:
+    - cron: "0 2 * * 0"    # 每週日凌晨 2 點自動重訓
+  workflow_dispatch:
+    inputs:
+      data_path:
+        description: "訓練資料路徑（S3）"
+        required: false
+        default: "s3://fraud-system-ml-models-prod/data/latest.parquet"
+
+jobs:
+  train:
+    name: 模型訓練與評估
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安裝 ML 依賴
+        run: |
+          pip install xgboost scikit-learn mlflow pandas pyarrow joblib
+
+      - name: 設定 AWS 認證
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-1
+
+      - name: 執行訓練 Pipeline
+        run: |
+          python ml/models/train.py ${{ github.event.inputs.data_path || 's3://fraud-system-ml-models-prod/data/latest.parquet' }}
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+
+      - name: 上傳模型到 S3
+        run: |
+          aws s3 cp /models/ s3://fraud-system-ml-models-prod/models/latest/ --recursive
+
+      - name: 觸發模型部署
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'ci-cd.yml',
+              ref: 'main'
+            })

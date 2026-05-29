@@ -1,0 +1,18 @@
+image:
+  repository: 123456789.dkr.ecr.ap-northeast-1.amazonaws.com
+  tag: latest
+
+api:
+  replicas: 3
+  minReplicas: 3
+  maxReplicas: 20
+
+mlInference:
+  replicas: 2
+
+kafka:
+  bootstrapServers: "fraud-events.kafka.ap-northeast-1.amazonaws.com:9092"
+
+canary:
+  enabled: false
+  weight: 10

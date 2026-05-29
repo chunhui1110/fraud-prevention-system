@@ -1,0 +1,35 @@
+# Horizontal Pod Autoscaler - 依 CPU 和自訂指標自動擴展
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: fraud-api-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: fraud-api
+  minReplicas: {{ .Values.api.minReplicas }}
+  maxReplicas: {{ .Values.api.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Pods
+      pods:
+        metric:
+          name: fraud_decision_duration_seconds_p99
+        target:
+          type: AverageValue
+          averageValue: "0.08"    # P99 延遲超過 80ms 時擴展
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 3
+          periodSeconds: 60       # 每分鐘最多擴展 3 個 Pod
+    scaleDown:
+      stabilizationWindowSeconds: 300   # 縮容前觀察 5 分鐘
